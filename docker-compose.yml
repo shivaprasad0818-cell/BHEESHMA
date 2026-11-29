@@ -1,0 +1,134 @@
+# BHEESHMA - production-style stack. Copy .env.example to .env and fill every required value first:
+#   docker compose up -d --build
+# Nothing here has a default secret; compose refuses to start when one is missing.
+name: bheeshma
+
+x-backend: &backend
+  build: ./backend
+  restart: unless-stopped
+  # No env_file on purpose: bootstrap values (first admin password) must reach only the migrate job.
+  environment: &backend-env
+    DATABASE_URL: postgresql+psycopg://bheeshma_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@db:5432/bheeshma
+    REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+    FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY}
+    ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
+    REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+    MAX_FAILED_LOGINS: ${MAX_FAILED_LOGINS:-5}
+    LOCKOUT_MINUTES: ${LOCKOUT_MINUTES:-15}
+    COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION:-true}
+    APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+    CORS_ORIGINS: ${CORS_ORIGINS:-}
+    SMTP_HOST: ${SMTP_HOST:-}
+    SMTP_PORT: ${SMTP_PORT:-587}
+    SMTP_USER: ${SMTP_USER:-}
+    SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    SMTP_FROM: ${SMTP_FROM:-}
+    API_WORKERS: ${API_WORKERS:-2}
+    FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+  volumes:
+    - evidence:/data/evidence
+    - reports:/data/reports
+    - uploads:/data/uploads
+    - audit:/data/audit
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    migrate: {condition: service_completed_successfully}
+
+services:
+  # One-shot: applies migrations and seeds roles/permissions (and the first Super Admin) as the schema owner.
+  # Only this container sees the owner password.
+  migrate:
+    build: ./backend
+    restart: "no"
+    environment:
+      BHEESHMA_ADMIN_EMAIL: ${BHEESHMA_ADMIN_EMAIL:-}
+      BHEESHMA_ADMIN_PASSWORD: ${BHEESHMA_ADMIN_PASSWORD:-}
+      BHEESHMA_ADMIN_NAME: ${BHEESHMA_ADMIN_NAME:-Platform Administrator}
+      DATABASE_URL: postgresql+psycopg://bheeshma_owner:${OWNER_DB_PASSWORD:?set OWNER_DB_PASSWORD}@db:5432/bheeshma
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY}
+    command: ["migrate"]
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [internal]
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: bheeshma
+      POSTGRES_USER: bheeshma_owner
+      POSTGRES_PASSWORD: ${OWNER_DB_PASSWORD:?set OWNER_DB_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/postgres-init.sh:/docker-entrypoint-initdb.d/10-app-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bheeshma_owner -d bheeshma"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD}", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    networks: [internal]
+
+  api:
+    <<: *backend
+    command: ["api"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    networks: [internal, web]
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+    networks: [internal, scan]                   # scan network has outbound access; the API tier does not need it
+
+  # Optional: OWASP ZAP daemon for web scans. Enable with:  docker compose --profile zap up -d
+  # Then set zap_url (http://zap:8090) and the API key in Super Admin > Configuration > Scanners.
+  zap:
+    profiles: ["zap"]
+    image: zaproxy/zap-stable
+    restart: unless-stopped
+    command: ["zap.sh", "-daemon", "-host", "0.0.0.0", "-port", "8090", "-config", "api.key=${ZAP_API_KEY:?set ZAP_API_KEY}", "-config", "api.addrs.addr.name=.*", "-config", "api.addrs.addr.regex=true"]
+    networks: [scan, internal]
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    networks: [web]
+
+networks:
+  internal:
+    internal: true         # db, redis and the API's private traffic never leave the host
+  web: {}
+  scan: {}
+
+volumes:
+  pgdata:
+  evidence:
+  reports:
+  uploads:
+  audit:

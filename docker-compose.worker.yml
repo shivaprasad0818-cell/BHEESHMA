@@ -1,0 +1,25 @@
+# Scan worker only - for when the API runs on Vercel. Run it on a machine you control (VM, server, or a laptop for testing).
+# It connects OUT to the shared database and Redis, claims scan jobs and runs Nmap/SSLyze/DNS/HTTP/Bandit/Semgrep.
+#   cp .env.worker.example .env.worker   (fill it in)
+#   docker compose -f docker-compose.worker.yml --env-file .env.worker up -d --build
+# It must use the SAME FIELD_ENCRYPTION_KEY, DATABASE (restricted app role) and REDIS_URL as the API.
+name: bheeshma-worker
+services:
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    command: ["worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL (restricted app role, direct or pooled)}
+      REDIS_URL: ${REDIS_URL:?set REDIS_URL}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      FIELD_ENCRYPTION_KEY: ${FIELD_ENCRYPTION_KEY:?set FIELD_ENCRYPTION_KEY}
+      SCAN_WORKER_MODE: local
+    volumes:
+      - evidence:/data/evidence
+      - uploads:/data/uploads
+      - audit:/data/audit
+volumes:
+  evidence:
+  uploads:
+  audit:

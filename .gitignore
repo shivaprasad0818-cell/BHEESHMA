@@ -1,0 +1,17 @@
+# secrets and local configuration - never commit
+.env
+.env.*
+!.env.example
+!.env.worker.example
+# build output and dependencies
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# local data (evidence, uploads, reports, audit anchors, sqlite files)
+backend/data/
+*.db
+*.sqlite3
+.vercel

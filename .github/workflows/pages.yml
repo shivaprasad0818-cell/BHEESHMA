@@ -1,0 +1,52 @@
+# Builds the React frontend and publishes it to GitHub Pages.
+# Repository settings: Pages -> Source = "GitHub Actions"; Settings -> Secrets and variables -> Actions -> Variables:
+#   VITE_API_URL  e.g. https://bheeshma-api.vercel.app   (the Vercel API origin, no trailing slash)
+#   VITE_BASE     /<repo-name>/ for project pages (default), or / when using a custom domain
+name: Deploy frontend to GitHub Pages
+on:
+  push:
+    branches: [main]
+    paths: ["frontend/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - name: Build
+        working-directory: frontend
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_BASE: ${{ vars.VITE_BASE || format('/{0}/', github.event.repository.name) }}
+        run: |
+          test -n "$VITE_API_URL" || { echo "Set the VITE_API_URL repository variable to your API origin"; exit 1; }
+          npm run build
+          cp dist/index.html dist/404.html   # lets deep links like /findings work on Pages
+          # custom domain: put your domain in frontend/public/CNAME (kept by the build)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
