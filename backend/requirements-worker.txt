@@ -1,6 +1,0 @@
--r requirements.txt
-# Scan tools used by the worker (Nmap itself is a system package: apt install nmap)
-cryptography>=43,<47
-sslyze>=6.0
-bandit>=1.7
-semgrep>=1.80

@@ -1,7 +1,0 @@
-rules:
-  - id: bheeshma.python-eval
-    languages: [python]
-    severity: ERROR
-    message: Use of eval() on dynamic input can lead to code execution.
-    pattern: eval(...)
-    metadata: {cwe: ["CWE-95: Eval Injection"]}
